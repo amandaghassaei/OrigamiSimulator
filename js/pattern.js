@@ -981,6 +981,32 @@ function initPattern(globals){
         return FOLD.filter.remapField(fold, 'vertices', old2new);
     }
 
+    // true if triangles do not use every vertex of a face, or if one of them is a sliver.
+    // coords is a flat list [x0, z0, x1, z1, ...]
+    function hasBadTriangles(coords, triangles){
+        if (triangles.length < 3 * (coords.length/2 - 2)) return true;
+        for (var i=0;i<triangles.length;i+=3){
+            var a = 2*triangles[i], b = 2*triangles[i+1], c = 2*triangles[i+2];
+            var abx = coords[b]-coords[a], aby = coords[b+1]-coords[a+1];
+            var bcx = coords[c]-coords[b], bcy = coords[c+1]-coords[b+1];
+            var cax = coords[a]-coords[c], cay = coords[a+1]-coords[c+1];
+            var longestSq = Math.max(abx*abx + aby*aby, bcx*bcx + bcy*bcy, cax*cax + cay*cay);
+            // twice the area over the longest side squared is the height relative to that side
+            if (Math.abs(abx*bcy - aby*bcx) <= 1e-3*longestSq) return true;
+        }
+        return false;
+    }
+
+    // constrained Delaunay triangulation of one face, same input and output as earcut
+    function delaunay(coords){
+        var points = [], sides = [];
+        for (var i=0;i<coords.length/2;i++){
+            points.push([coords[2*i], coords[2*i+1]]);
+            sides.push([i, (i+1) % (coords.length/2)]);
+        }
+        return [].concat.apply([], require('cdt2d')(points, sides, {exterior: false}));
+    }
+
     function triangulatePolys(fold, is2d){
         var vertices = fold.vertices_coords;
         var faces = fold.faces_vertices;
@@ -1038,6 +1064,14 @@ function initPattern(globals){
                     faceVert.push(vertex[2]);
                 }
                 triangles = earcut(faceVert, null, 2);
+                // earcut can skip a vertex that lies on a straight side, or clip a triangle with
+                // (almost) zero area. The normal of such a triangle is undefined, which makes the
+                // solver diverge. Delaunay triangulation avoids both.
+                if (hasBadTriangles(faceVert, triangles)) {
+                    var better = delaunay(faceVert);
+                    // a face that touches itself is not a valid outline for cdt2d, keep earcut's result
+                    if (better.length === 3 * (face.length - 2)) triangles = better;
+                }
             } else {
                 // earcut only uses the two first coordinates for triangulation...
                 // as a fix, we try each of the dimension combinations until we get a result
